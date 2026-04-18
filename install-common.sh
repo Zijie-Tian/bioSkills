@@ -30,12 +30,14 @@ UNINSTALL_MODE=false
 VERBOSE=false
 DRY_RUN=false
 CATEGORY_FILTER=""
+SKILL_FILTER=""
 FORCE=false
 
 print_common_options() {
     echo "  --global              Install to default global location (default)"
     echo "  --project [PATH]      Install to project/workspace directory"
     echo "  --categories CATS     Install only specified categories (comma-separated)"
+    echo "  --skills NAMES        Install only specified skills (comma-separated installed names)"
     echo "  --list                List available skills"
     echo "  --validate            Validate all skills before installing"
     echo "  --update              Only update skills that have changed"
@@ -151,10 +153,46 @@ validate_categories() {
     done
 }
 
+validate_skills() {
+    [ -z "$SKILL_FILTER" ] && return 0
+
+    local available=()
+    while IFS= read -r skill_file; do
+        local skill_dir=$(dirname "$skill_file")
+        local skill_name=$(basename "$skill_dir")
+        local category=$(basename "$(dirname "$skill_dir")")
+
+        [ "$category" = "$(basename "$SCRIPT_DIR")" ] || [ "$category" = "." ] && continue
+        available+=("bio-${category}-${skill_name}")
+    done < <(find "$SCRIPT_DIR" -name "SKILL.md" -type f | sort)
+
+    for skill in ${SKILL_FILTER//,/ }; do
+        local found=false
+        for available_skill in "${available[@]}"; do
+            [ "$skill" = "$available_skill" ] && found=true && break
+        done
+        if [ "$found" = false ]; then
+            echo -e "${RED}Error: Unknown skill '$skill'${NC}"
+            echo "Use --list to see the installed skill names."
+            exit 1
+        fi
+    done
+}
+
 category_matches() {
     local category="$1"
     [ -z "$CATEGORY_FILTER" ] && return 0
     echo ",$CATEGORY_FILTER," | grep -q ",$category," && return 0
+    return 1
+}
+
+skill_matches() {
+    local full_skill_name="$1"
+    [ -z "$SKILL_FILTER" ] && return 0
+
+    for skill in ${SKILL_FILTER//,/ }; do
+        [ "$skill" = "$full_skill_name" ] && return 0
+    done
     return 1
 }
 
@@ -203,6 +241,8 @@ install_skills() {
 
         local full_skill_name="bio-${category}-${skill_name}"
         local target_skill_dir="$target_dir/$full_skill_name"
+
+        skill_matches "$full_skill_name" || continue
 
         if [ "$UPDATE_MODE" = true ] && [ -d "$target_skill_dir" ]; then
             local src_time=$(stat -f %m "$skill_file" 2>/dev/null || stat -c %Y "$skill_file" 2>/dev/null)
@@ -308,6 +348,16 @@ run_installer() {
                 fi
                 shift
                 ;;
+            --skills)
+                if [[ -n "$2" && ! "$2" =~ ^-- ]]; then
+                    SKILL_FILTER=$(echo "$2" | tr -d ' ')
+                    shift
+                else
+                    echo "Error: --skills requires a comma-separated list of installed skill names"
+                    exit 1
+                fi
+                shift
+                ;;
             --list)
                 list_skills
                 exit 0
@@ -364,6 +414,7 @@ run_installer() {
     fi
 
     [ -n "$CATEGORY_FILTER" ] && validate_categories
+    [ -n "$SKILL_FILTER" ] && validate_skills
 
     if [ "$VALIDATE_ONLY" = true ]; then
         if validate_all_skills; then
@@ -385,7 +436,9 @@ run_installer() {
     install_skills "$TARGET_DIR"
 
     echo ""
-    if type post_install_message &>/dev/null; then
+    if [ "$DRY_RUN" = true ]; then
+        echo "No files were changed."
+    elif type post_install_message &>/dev/null; then
         post_install_message
     else
         echo "Skills are now available in $TOOL_NAME."
